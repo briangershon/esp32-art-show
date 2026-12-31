@@ -19,6 +19,7 @@ constexpr int artistLineHeight = 10;
 constexpr int headerHeight = titleLineHeight + artistLineHeight;
 constexpr int footerHeight = 10; // Eight-pixel font with one pixel of padding above and below.
 constexpr int textInset = 4;
+constexpr unsigned long powerPollInterval = 500;
 constexpr unsigned long batteryRefreshInterval = 5000;
 constexpr unsigned long wifiRetryInterval = 30000;
 constexpr unsigned long slideInterval = 60000;
@@ -30,6 +31,7 @@ WebServer server(80);
 M5Canvas animationFrame(&M5.Display);
 IPAddress lanAddress;
 String batteryLabel;
+unsigned long lastPowerPoll = 0;
 unsigned long lastBatteryRead = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long wifiConnectedAt = 0;
@@ -38,6 +40,8 @@ unsigned long overlayStartedAt = 0;
 unsigned long lastFrameAt = 0;
 unsigned long lastFrameElapsed = 0;
 unsigned long touchStartedAt = 0;
+uint8_t normalBrightness = 0;
+bool batteryMode = false;
 bool touchActive = false;
 bool touchHandled = false;
 bool clockStarted = false;
@@ -82,15 +86,6 @@ void refreshFooter() {
 }
 
 String readBatteryLabel() {
-    using m5::battery_presence_t;
-    const auto presence = M5.Power.getBatteryPresence();
-    if (presence == battery_presence_t::absent) {
-        return "No battery";
-    }
-    if (presence != battery_presence_t::present || M5.Power.getType() != m5::Power_Class::pmic_axp2101) {
-        return "Battery --";
-    }
-
     // A checked gauge read preserves a genuine 0% when an I2C failure would also return zero.
     constexpr uint8_t batteryLevelRegister = 0xA4;
     uint8_t level;
@@ -100,9 +95,38 @@ String readBatteryLabel() {
     return String(int(level)) + '%';
 }
 
-void refreshBattery() {
-    lastBatteryRead = millis();
-    const String label = readBatteryLabel();
+void refreshPowerStatus() {
+    const unsigned long now = millis();
+    lastPowerPoll = now;
+
+    constexpr uint8_t batteryPresentMask = 1u << 3;
+    constexpr uint8_t vbusPresentMask = 1u << 5;
+    uint8_t status;
+    if (M5.Power.getType() != m5::Power_Class::pmic_axp2101 ||
+        !M5.Power.Axp2101.readPmuStatus1(&status)) {
+        return;
+    }
+
+    const bool batteryPresent = (status & batteryPresentMask) != 0;
+    const bool onBattery = batteryPresent && (status & vbusPresentMask) == 0;
+    const bool modeChanged = onBattery != batteryMode;
+    if (modeChanged) {
+        batteryMode = onBattery;
+        M5.Display.setBrightness(batteryMode ? normalBrightness / 2 : normalBrightness);
+        frameDirty = true;
+    }
+
+    String label;
+    if (batteryMode) {
+        if (!modeChanged && now - lastBatteryRead < batteryRefreshInterval) {
+            return;
+        }
+        lastBatteryRead = now;
+        label = readBatteryLabel();
+    } else if (!batteryPresent) {
+        label = "No battery";
+    }
+
     if (label != batteryLabel) {
         batteryLabel = label;
         refreshFooter();
@@ -176,14 +200,15 @@ void updateArtworkFrame() {
     const unsigned long elapsed = min(now - lastSlide, slideInterval);
     const bool showOverlay = now - overlayStartedAt < overlayDuration;
     const bool buffered = animationFrame.getBuffer() != nullptr;
+    const bool animate = buffered && !batteryMode;
     if (!frameDirty && showOverlay == overlayDrawn &&
-        (!buffered || lastFrameElapsed == slideInterval || now - lastFrameAt < frameInterval)) {
+        (!animate || lastFrameElapsed == slideInterval || now - lastFrameAt < frameInterval)) {
         return;
     }
 
     const auto& artwork = slideshow[currentSlide];
     lgfx::LGFXBase& target = buffered ? static_cast<lgfx::LGFXBase&>(animationFrame) : M5.Display;
-    const float progress = buffered ? float(elapsed) / slideInterval : 0.0f;
+    const float progress = animate ? float(elapsed) / slideInterval : 0.0f;
     const auto view = artworkView(artwork, target.width(), target.height(), progress);
     const float matrix[6] = {view.scale, 0, view.x, 0, view.scale, view.y};
 
@@ -373,6 +398,7 @@ void updatePhoneControls() {
 
 void setup() {
     M5.begin(M5.config());
+    normalBrightness = M5.Display.getBrightness();
     M5.Display.setRotation(0); // Native 320 x 240 landscape orientation.
     M5.Display.setSwapBytes(false);
     M5.Display.fillScreen(TFT_BLACK);
@@ -381,7 +407,8 @@ void setup() {
     animationFrame.setSwapBytes(false);
     animationFrame.createSprite(M5.Display.width(), M5.Display.height());
     drawArtworkStatus();
-    refreshBattery();
+    drawFooter(M5.Display);
+    refreshPowerStatus();
     M5.Speaker.setVolume(48);
     M5.Speaker.tone(1000, 120);
     startPhoneControls();
@@ -389,11 +416,11 @@ void setup() {
 
 void loop() {
     M5.update();
+    if (millis() - lastPowerPoll >= powerPollInterval) {
+        refreshPowerStatus();
+    }
     updateTouch();
     updatePhoneControls();
     updateSlideshow();
-    if (millis() - lastBatteryRead >= batteryRefreshInterval) {
-        refreshBattery();
-    }
     delay(5);
 }
