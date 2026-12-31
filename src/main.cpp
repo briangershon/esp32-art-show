@@ -373,7 +373,7 @@ void updatePhoneControls() {
 
 void setup() {
     M5.begin(M5.config());
-    M5.Display.setRotation(1);
+    M5.Display.setRotation(0); // Native 320 x 240 landscape orientation.
     M5.Display.setSwapBytes(false);
     M5.Display.fillScreen(TFT_BLACK);
     animationFrame.setColorDepth(16);
