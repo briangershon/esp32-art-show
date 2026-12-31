@@ -22,17 +22,28 @@ constexpr int textInset = 4;
 constexpr unsigned long batteryRefreshInterval = 5000;
 constexpr unsigned long wifiRetryInterval = 30000;
 constexpr unsigned long slideInterval = 60000;
+constexpr unsigned long overlayDuration = 4000;
+constexpr unsigned long frameInterval = 84; // At most 12 frames per second.
+constexpr unsigned long touchDebounceInterval = 60;
 constexpr unsigned long artworkLoadingInterval = 20000;
 WebServer server(80);
+M5Canvas animationFrame(&M5.Display);
 IPAddress lanAddress;
 String batteryLabel;
 unsigned long lastBatteryRead = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long wifiConnectedAt = 0;
 unsigned long lastSlide = 0;
+unsigned long overlayStartedAt = 0;
+unsigned long lastFrameAt = 0;
+unsigned long lastFrameElapsed = 0;
+unsigned long touchStartedAt = 0;
 bool touchActive = false;
+bool touchHandled = false;
 bool clockStarted = false;
 bool feedStarted = false;
+bool frameDirty = false;
+bool overlayDrawn = false;
 Artwork slideshow[artworkCount]{};
 int currentSlide = -1;
 size_t readyCount = 0;
@@ -49,8 +60,7 @@ String networkLabel() {
     return lanAddress == IPAddress() ? String("Connecting to Wi-Fi") : lanAddress.toString();
 }
 
-void drawFooter() {
-    auto& display = M5.Display;
+void drawFooter(lgfx::LGFXBase& display) {
     const int top = display.height() - footerHeight;
     display.fillRect(0, top, display.width(), footerHeight, TFT_NAVY);
     display.setTextColor(TFT_WHITE);
@@ -61,6 +71,14 @@ void drawFooter() {
     display.drawString(networkLabel(), textInset, centerY);
     display.setTextDatum(textdatum_t::middle_right);
     display.drawString(batteryLabel, display.width() - textInset, centerY);
+}
+
+void refreshFooter() {
+    if (currentSlide < 0) {
+        drawFooter(M5.Display);
+    } else if (millis() - overlayStartedAt < overlayDuration) {
+        frameDirty = true;
+    }
 }
 
 String readBatteryLabel() {
@@ -87,7 +105,7 @@ void refreshBattery() {
     const String label = readBatteryLabel();
     if (label != batteryLabel) {
         batteryLabel = label;
-        drawFooter();
+        refreshFooter();
     }
 }
 
@@ -99,8 +117,7 @@ const char* displayTitle(const Artwork& artwork) {
     }
 }
 
-void drawHeaderLine(String text, int centerY) {
-    auto& display = M5.Display;
+void drawHeaderLine(lgfx::LGFXBase& display, String text, int centerY) {
     const int availableWidth = display.width() - 2 * textInset;
     if (display.textWidth(text) > availableWidth) {
         const int truncatedWidth = availableWidth - display.textWidth("...");
@@ -117,19 +134,74 @@ void drawHeaderLine(String text, int centerY) {
     display.drawString(text, display.width() / 2, centerY);
 }
 
-void drawArtworkHeader(const Artwork& artwork) {
-    auto& display = M5.Display;
+void drawArtworkHeader(lgfx::LGFXBase& display, const Artwork& artwork) {
     display.fillRect(0, 0, display.width(), headerHeight, TFT_BLACK);
     display.setTextSize(1);
     display.setTextDatum(textdatum_t::middle_center);
 
     display.setTextColor(TFT_WHITE);
     display.setFont(&fonts::Font2);
-    drawHeaderLine(displayTitle(artwork), titleLineHeight / 2);
+    drawHeaderLine(display, displayTitle(artwork), titleLineHeight / 2);
 
     display.setTextColor(TFT_LIGHTGREY);
     display.setFont(&fonts::Font0);
-    drawHeaderLine(artwork.artist, titleLineHeight + artistLineHeight / 2);
+    drawHeaderLine(display, artwork.artist, titleLineHeight + artistLineHeight / 2);
+}
+
+struct ArtworkView {
+    float scale;
+    float x;
+    float y;
+};
+
+float easeBetween(float progress, float start, float end) {
+    const float t = max(0.0f, min(1.0f, (progress - start) / (end - start)));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+ArtworkView artworkView(const Artwork& artwork, int width, int height, float progress) {
+    const float zoomIn = easeBetween(progress, 0.0f, 0.30f);
+    const float sweep = easeBetween(progress, 0.30f, 0.70f);
+    const float zoomOut = easeBetween(progress, 0.70f, 1.0f);
+    // A small margin keeps the screen edges covered after the affine renderer rounds pixels.
+    const float cover = max(float(width + 2) / artwork.width, float(height + 2) / artwork.height);
+    const float scale = cover * (1.0f + 0.42f * zoomIn - 0.32f * zoomOut);
+    const float pan = 0.20f + 0.60f * ((artwork.index % 2) ? 1.0f - sweep : sweep);
+    return {scale, -(artwork.width * scale - width) * pan,
+                   -(artwork.height * scale - height) * (1.0f - pan)};
+}
+
+void updateArtworkFrame() {
+    const unsigned long now = millis();
+    const unsigned long elapsed = min(now - lastSlide, slideInterval);
+    const bool showOverlay = now - overlayStartedAt < overlayDuration;
+    const bool buffered = animationFrame.getBuffer() != nullptr;
+    if (!frameDirty && showOverlay == overlayDrawn &&
+        (!buffered || lastFrameElapsed == slideInterval || now - lastFrameAt < frameInterval)) {
+        return;
+    }
+
+    const auto& artwork = slideshow[currentSlide];
+    lgfx::LGFXBase& target = buffered ? static_cast<lgfx::LGFXBase&>(animationFrame) : M5.Display;
+    const float progress = buffered ? float(elapsed) / slideInterval : 0.0f;
+    const auto view = artworkView(artwork, target.width(), target.height(), progress);
+    const float matrix[6] = {view.scale, 0, view.x, 0, view.scale, view.y};
+
+    target.startWrite();
+    target.pushImageAffine(matrix, artwork.width, artwork.height, artwork.pixels);
+    if (showOverlay) {
+        drawArtworkHeader(target, artwork);
+        drawFooter(target);
+    }
+    target.endWrite();
+    if (buffered) {
+        animationFrame.pushSprite(0, 0);
+    }
+
+    lastFrameAt = now;
+    lastFrameElapsed = elapsed;
+    overlayDrawn = showOverlay;
+    frameDirty = false;
 }
 
 const char* artworkStatus() {
@@ -164,7 +236,13 @@ void drawArtworkStatus() {
 }
 
 void advanceArtwork() {
-    if (!readyCount || (currentSlide >= 0 && readyCount == 1)) {
+    if (!readyCount) {
+        return;
+    }
+
+    overlayStartedAt = millis();
+    frameDirty = true;
+    if (currentSlide >= 0 && readyCount == 1) {
         return;
     }
 
@@ -174,16 +252,7 @@ void advanceArtwork() {
     }
 
     currentSlide = next;
-    lastSlide = millis();
-    const auto& artwork = slideshow[currentSlide];
-    auto& display = M5.Display;
-    display.startWrite();
-    drawArtworkHeader(artwork);
-    display.fillRect(0, headerHeight, display.width(), artworkAreaHeight(), TFT_BLACK);
-    display.pushImage((display.width() - artwork.width) / 2,
-                      headerHeight + (artworkAreaHeight() - artwork.height) / 2,
-                      artwork.width, artwork.height, artwork.pixels);
-    display.endWrite();
+    lastSlide = overlayStartedAt;
 }
 
 void updateSlideshow() {
@@ -192,13 +261,14 @@ void updateSlideshow() {
         slideshow[artwork.index] = artwork;
         ++readyCount;
     }
-    if (currentSlide < 0 && readyCount) {
-        advanceArtwork();
-    } else if (currentSlide < 0) {
+    if (!readyCount) {
         drawArtworkStatus();
-    } else if (readyCount > 1 && millis() - lastSlide >= slideInterval) {
+        return;
+    }
+    if (currentSlide < 0 || (readyCount > 1 && millis() - lastSlide >= slideInterval)) {
         advanceArtwork();
     }
+    updateArtworkFrame();
 }
 
 bool screenIsTouched() {
@@ -209,6 +279,20 @@ bool screenIsTouched() {
         }
     }
     return false;
+}
+
+void updateTouch() {
+    const bool pressed = screenIsTouched();
+    const unsigned long now = millis();
+    if (pressed && !touchActive) {
+        touchStartedAt = now;
+        touchHandled = false;
+    }
+    touchActive = pressed;
+    if (pressed && !touchHandled && now - touchStartedAt >= touchDebounceInterval) {
+        touchHandled = true;
+        advanceArtwork();
+    }
 }
 
 void sendState() {
@@ -253,7 +337,7 @@ void startPhoneControls() {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     connectToWifi();
-    feedStarted = startArtworkFeed(M5.Display.width(), artworkAreaHeight());
+    feedStarted = startArtworkFeed();
 }
 
 void updatePhoneControls() {
@@ -276,7 +360,7 @@ void updatePhoneControls() {
                 clockStarted = true;
             }
         }
-        drawFooter();
+        refreshFooter();
     }
 
     if (lanAddress != noAddress) {
@@ -292,6 +376,10 @@ void setup() {
     M5.Display.setRotation(1);
     M5.Display.setSwapBytes(false);
     M5.Display.fillScreen(TFT_BLACK);
+    animationFrame.setColorDepth(16);
+    animationFrame.setPsram(true);
+    animationFrame.setSwapBytes(false);
+    animationFrame.createSprite(M5.Display.width(), M5.Display.height());
     drawArtworkStatus();
     refreshBattery();
     M5.Speaker.setVolume(48);
@@ -301,11 +389,7 @@ void setup() {
 
 void loop() {
     M5.update();
-    const bool pressed = screenIsTouched();
-    if (pressed && !touchActive) {
-        advanceArtwork();
-    }
-    touchActive = pressed;
+    updateTouch();
     updatePhoneControls();
     updateSlideshow();
     if (millis() - lastBatteryRead >= batteryRefreshInterval) {

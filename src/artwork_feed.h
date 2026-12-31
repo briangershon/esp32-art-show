@@ -15,5 +15,5 @@ struct Artwork {
     const uint16_t* pixels;
 };
 
-bool startArtworkFeed(int width, int height);
+bool startArtworkFeed();
 bool receiveArtwork(Artwork& artwork);

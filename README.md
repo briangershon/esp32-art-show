@@ -2,14 +2,14 @@
 
 The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display to advance sooner.
 
-The device beeps once at startup. Above each image, the display shows the title on the first line and the artist on the second. The footer shows the IP address and battery charge. A CoreS3 SE without a battery shows **No battery**.
+The device beeps once at startup. Each artwork fills the display and slowly pans and zooms. The title, artist, IP address, and battery status appear for the first four seconds of each slide. A CoreS3 SE without a battery shows **No battery**.
 
 The device needs internet access for the initial downloads. It can continue cycling through the artwork it has downloaded until it reboots.
 
 ## Phone controls
 
 1. Add your home Wi-Fi credentials as described below, then build and upload the firmware.
-2. On a phone or computer connected to the same home network, enter `http://` followed by the IP address in the CoreS3 display footer.
+2. On a phone or computer connected to the same home network, enter `http://` followed by the IP address shown on the CoreS3 when a slide begins. Tap the CoreS3 if you need to see the address again.
 3. Use **Next artwork** to advance. The page shows the current work's title, artist, and museum link.
 
 Anyone who can reach the page on your home network can advance the slideshow.

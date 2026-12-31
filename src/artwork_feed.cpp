@@ -28,8 +28,6 @@ constexpr uint32_t retryDelayMs = 60000;
 constexpr time_t earliestValidTime = 1704067200; // 2024-01-01 UTC
 constexpr uint32_t psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 QueueHandle_t artworkQueue = nullptr;
-int displayWidth;
-int displayHeight;
 
 struct CatalogEntry {
     int id;
@@ -134,19 +132,14 @@ bool loadCatalog(CatalogEntry (&catalog)[artworkCount], uint8_t* buffer) {
     return foundArtwork;
 }
 
-uint16_t* fitImage(const uint8_t* source, int sourceWidth, int sourceHeight, int width, int height) {
-    auto* pixels = static_cast<uint16_t*>(heap_caps_malloc(width * height * sizeof(uint16_t), psram));
+uint16_t* convertImage(const uint8_t* source, size_t count) {
+    auto* pixels = static_cast<uint16_t*>(heap_caps_malloc(count * sizeof(uint16_t), psram));
     if (!pixels) {
         return nullptr;
     }
-    // Sample at the center of each output pixel and use the display's RGB565 byte order.
-    for (int y = 0; y < height; ++y) {
-        const int sourceY = (2 * y + 1) * sourceHeight / (2 * height);
-        for (int x = 0; x < width; ++x) {
-            const int sourceX = (2 * x + 1) * sourceWidth / (2 * width);
-            const uint8_t* rgb = source + (sourceY * sourceWidth + sourceX) * 3;
-            pixels[y * width + x] = lgfx::swap565(rgb[0], rgb[1], rgb[2]);
-        }
+    for (size_t index = 0; index < count; ++index) {
+        const uint8_t* rgb = source + index * 3;
+        pixels[index] = lgfx::swap565(rgb[0], rgb[1], rgb[2]);
     }
     return pixels;
 }
@@ -169,14 +162,9 @@ bool loadArtwork(CatalogEntry& entry, size_t index, uint8_t* buffer) {
     artwork.id = entry.id;
     strlcpy(artwork.title, entry.title, sizeof(artwork.title));
     strlcpy(artwork.artist, entry.artist, sizeof(artwork.artist));
-    if (sourceWidth * displayHeight > sourceHeight * displayWidth) {
-        artwork.width = displayWidth;
-        artwork.height = max(1, displayWidth * sourceHeight / sourceWidth);
-    } else {
-        artwork.width = max(1, displayHeight * sourceWidth / sourceHeight);
-        artwork.height = displayHeight;
-    }
-    artwork.pixels = fitImage(source, sourceWidth, sourceHeight, artwork.width, artwork.height);
+    artwork.width = sourceWidth;
+    artwork.height = sourceHeight;
+    artwork.pixels = convertImage(source, size_t(sourceWidth) * sourceHeight);
     stbi_image_free(source);
     if (!artwork.pixels) {
         return false;
@@ -225,9 +213,7 @@ void fetchArtwork(void*) {
 }
 }
 
-bool startArtworkFeed(int width, int height) {
-    displayWidth = width;
-    displayHeight = height;
+bool startArtworkFeed() {
     artworkQueue = xQueueCreate(artworkCount, sizeof(Artwork));
     if (!artworkQueue) {
         return false;
