@@ -2,6 +2,27 @@
 
 The app shows **Hello, world!** on the built-in display. Touch anywhere on the screen to rotate the greeting 10° clockwise. Lift your finger before touching again.
 
+## Phone controls
+
+1. Add your home Wi-Fi credentials as described below, then build and upload the firmware.
+2. On a phone or computer connected to the same home network, enter `http://` followed by the IP address in the CoreS3 display footer.
+3. Update the greeting, rotate it 10° clockwise, or reset the angle. The page also shows angle changes made by tapping the device.
+
+Anyone who can reach the page on your home network can use its controls. The greeting accepts 1–24 printable ASCII characters after trimming. Restarting the device restores **Hello, world!** at 0°.
+
+## Home Wi-Fi configuration
+
+Create `src/wifi_config.local.h` with the name and password of your home network. The CoreS3 SE connects over 2.4 GHz.
+
+```cpp
+#pragma once
+
+constexpr char wifiSsid[] = "Your Wi-Fi name";
+constexpr char wifiPassword[] = "Your Wi-Fi password";
+```
+
+Git ignores this file. Keep the configured firmware image private because it contains the credentials. A build without the file still runs the touchscreen demo and displays **Wi-Fi not configured**.
+
 ## Build
 
 Start Docker on your Mac and run this from the project directory.
