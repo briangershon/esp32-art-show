@@ -2,7 +2,7 @@
 
 The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display to advance sooner.
 
-The device beeps once at startup. Each artwork fills the display. The title, artist, and IP address appear for the first four seconds of each slide. A CoreS3 SE without a battery shows **No battery**.
+The device beeps once at startup. Each artwork fills the display, with the title and artist visible at the top throughout the slide. The footer shows the IP address for the first four seconds of each slide. A CoreS3 SE without a battery shows **No battery** in the footer.
 
 On battery power, the display dims to half its normal brightness and shows still images. The footer shows the battery percentage and checks it every five seconds. When USB power returns, the percentage disappears and the normal brightness and pan-and-zoom animation resume. Touch and phone controls work in both modes.
 

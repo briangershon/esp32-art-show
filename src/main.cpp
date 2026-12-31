@@ -23,7 +23,7 @@ constexpr unsigned long powerPollInterval = 500;
 constexpr unsigned long batteryRefreshInterval = 5000;
 constexpr unsigned long wifiRetryInterval = 30000;
 constexpr unsigned long slideInterval = 60000;
-constexpr unsigned long overlayDuration = 4000;
+constexpr unsigned long footerDuration = 4000;
 constexpr unsigned long frameInterval = 84; // At most 12 frames per second.
 constexpr unsigned long touchDebounceInterval = 60;
 constexpr unsigned long artworkLoadingInterval = 20000;
@@ -36,7 +36,7 @@ unsigned long lastBatteryRead = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long wifiConnectedAt = 0;
 unsigned long lastSlide = 0;
-unsigned long overlayStartedAt = 0;
+unsigned long footerStartedAt = 0;
 unsigned long lastFrameAt = 0;
 unsigned long lastFrameElapsed = 0;
 unsigned long touchStartedAt = 0;
@@ -47,7 +47,7 @@ bool touchHandled = false;
 bool clockStarted = false;
 bool feedStarted = false;
 bool frameDirty = false;
-bool overlayDrawn = false;
+bool footerDrawn = false;
 Artwork slideshow[artworkCount]{};
 ArtworkFrame currentFrame{};
 ArtworkFrame prefetchedFrame{};
@@ -84,7 +84,7 @@ void drawFooter(lgfx::LGFXBase& display) {
 void refreshFooter() {
     if (currentSlide < 0) {
         drawFooter(M5.Display);
-    } else if (millis() - overlayStartedAt < overlayDuration) {
+    } else if (millis() - footerStartedAt < footerDuration) {
         frameDirty = true;
     }
 }
@@ -202,10 +202,10 @@ ArtworkView artworkView(const ArtworkFrame& frame, int width, int height, float 
 void updateArtworkFrame() {
     const unsigned long now = millis();
     const unsigned long elapsed = min(now - lastSlide, slideInterval);
-    const bool showOverlay = now - overlayStartedAt < overlayDuration;
+    const bool showFooter = now - footerStartedAt < footerDuration;
     const bool buffered = animationFrame.getBuffer() != nullptr;
     const bool animate = buffered && !batteryMode;
-    if (!frameDirty && showOverlay == overlayDrawn &&
+    if (!frameDirty && showFooter == footerDrawn &&
         (!animate || lastFrameElapsed == slideInterval || now - lastFrameAt < frameInterval)) {
         return;
     }
@@ -218,8 +218,8 @@ void updateArtworkFrame() {
 
     target.startWrite();
     target.pushImageAffine(matrix, currentFrame.width, currentFrame.height, currentFrame.pixels);
-    if (showOverlay) {
-        drawArtworkHeader(target, artwork);
+    drawArtworkHeader(target, artwork);
+    if (showFooter) {
         drawFooter(target);
     }
     target.endWrite();
@@ -229,7 +229,7 @@ void updateArtworkFrame() {
 
     lastFrameAt = now;
     lastFrameElapsed = elapsed;
-    overlayDrawn = showOverlay;
+    footerDrawn = showFooter;
     frameDirty = false;
 }
 
@@ -284,8 +284,8 @@ void selectPrefetchedArtwork() {
     currentFrame = prefetchedFrame;
     prefetchedFrame = {};
     currentSlide = currentFrame.index;
-    overlayStartedAt = millis();
-    lastSlide = overlayStartedAt;
+    lastSlide = millis();
+    footerStartedAt = lastSlide;
     frameDirty = true;
     advancePending = false;
 }
@@ -294,7 +294,7 @@ void advanceArtwork() {
     const int next = nextReadySlide();
     if (next < 0) {
         if (currentSlide >= 0) {
-            overlayStartedAt = millis();
+            footerStartedAt = millis();
             frameDirty = true;
         }
         return;
