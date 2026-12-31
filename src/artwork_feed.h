@@ -26,7 +26,7 @@ struct ArtworkFrame {
     uint16_t* pixels;
 };
 
-bool startArtworkFeed(bool allowDownloads);
+bool startArtworkFeed(bool allowDownloads, int resumeArtworkId);
 bool receiveArtwork(Artwork& artwork);
 bool requestArtworkFrame(const Artwork& artwork);
 bool receiveArtworkFrame(ArtworkFrame& frame);

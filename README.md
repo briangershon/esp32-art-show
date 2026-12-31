@@ -1,10 +1,14 @@
 # M5Stack CoreS3 Art Slideshow
 
-The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display to advance sooner.
+The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display or use **Next artwork** on your phone to advance sooner. After the last artwork, the slideshow loops back to the first.
 
 The device beeps once at startup. Each artwork fills the display, with the title and artist visible at the top throughout the slide. The footer shows the IP address for the first four seconds of each slide. A CoreS3 SE without a battery shows **No battery** in the footer.
 
 On battery power, the display dims to half its normal brightness and shows still images. The footer shows the battery percentage and checks it every five seconds. When USB power returns, the percentage disappears and the normal brightness and pan-and-zoom animation resume. Touch and phone controls work in both modes.
+
+After 10 continuous minutes on battery, the CoreS3 SE enters deep sleep. Tap the screen or press Reset to wake it and restart the countdown if it is still on battery.
+
+The slideshow saves its position on both USB and battery power. After a manual power-off, reset, or wake from deep sleep, it starts a fresh one-minute interval on the last displayed artwork if that artwork is still cached.
 
 The slideshow includes 40 artworks. On the first run, the CoreS3 needs internet access to download the museum’s 400-pixel-wide JPEGs. Playback starts as soon as the first artwork is ready. The JPEGs total about 2.3 MiB and are saved to built-in flash. After a reboot, saved artwork plays without Wi-Fi. When the device reconnects, it can download missing or damaged entries.
 

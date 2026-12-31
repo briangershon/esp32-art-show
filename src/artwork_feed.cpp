@@ -55,6 +55,11 @@ struct DecodeRequest {
     size_t size;
 };
 
+struct FeedOptions {
+    bool allowDownloads;
+    int resumeArtworkId;
+};
+
 class DownloadBuffer : public Stream {
 public:
     DownloadBuffer(uint8_t* destination, size_t limit) : data(destination), capacity(limit) {}
@@ -259,13 +264,13 @@ void fillMissingArtwork(bool (&finished)[artworkCount], uint8_t* buffer, bool ca
     }
 }
 
-void runArtworkFeed(bool allowDownloads, uint8_t* buffer) {
+void runArtworkFeed(const FeedOptions& options, uint8_t* buffer) {
     bool finished[artworkCount]{};
     size_t bytesUsed = 0;
     const bool cacheMounted = mountArtworkCache();
     if (cacheMounted) {
         unsigned int hits = 0;
-        for (size_t index = 0; index < artworkCount; ++index) {
+        const auto loadCached = [&](size_t index) {
             ArtworkInfo info{};
             const size_t length = readCachedArtwork(artworkIds[index], info, buffer);
             if (length) {
@@ -275,13 +280,24 @@ void runArtworkFeed(bool allowDownloads, uint8_t* buffer) {
                     Serial.printf("Could not retain cached artwork %d\n", artworkIds[index]);
                 }
             }
+        };
+        const size_t resumeIndex =
+            std::find(artworkIds, artworkIds + artworkCount, options.resumeArtworkId) - artworkIds;
+        // Publish the saved artwork first so startup can select it while the cache scan continues.
+        if (resumeIndex < artworkCount) {
+            loadCached(resumeIndex);
+        }
+        for (size_t index = 0; index < artworkCount; ++index) {
+            if (index != resumeIndex) {
+                loadCached(index);
+            }
         }
         Serial.printf("Artwork cache: %u of %u on flash (%u JPEG bytes)\n",
                       hits, static_cast<unsigned int>(artworkCount), static_cast<unsigned int>(bytesUsed));
     } else {
         Serial.println("Artwork cache unavailable");
     }
-    if (allowDownloads) {
+    if (options.allowDownloads) {
         fillMissingArtwork(finished, buffer, cacheMounted, bytesUsed);
     }
     Serial.printf("Artwork feed ready: %u JPEG bytes in PSRAM\n", static_cast<unsigned int>(bytesUsed));
@@ -290,24 +306,24 @@ void runArtworkFeed(bool allowDownloads, uint8_t* buffer) {
 void feedTask(void* argument) {
     auto* buffer = static_cast<uint8_t*>(heap_caps_malloc(artworkImageLimit, psram));
     if (buffer) {
-        runArtworkFeed(*static_cast<const bool*>(argument), buffer);
+        runArtworkFeed(*static_cast<const FeedOptions*>(argument), buffer);
         heap_caps_free(buffer);
     }
     vTaskDelete(nullptr);
 }
 }
 
-bool startArtworkFeed(bool allowDownloads) {
+bool startArtworkFeed(bool allowDownloads, int resumeArtworkId) {
     artworkQueue = xQueueCreate(4, sizeof(Artwork));
     decodeQueue = xQueueCreate(1, sizeof(DecodeRequest));
     frameQueue = xQueueCreate(1, sizeof(ArtworkFrame));
     decoderMutex = xSemaphoreCreateMutex();
     TaskHandle_t decoderTask = nullptr;
-    static bool downloadsEnabled;
-    downloadsEnabled = allowDownloads;
+    static FeedOptions options;
+    options = {allowDownloads, resumeArtworkId};
     if (artworkQueue && decodeQueue && frameQueue && decoderMutex &&
         xTaskCreate(decodeFrames, "artwork-decode", 8192, nullptr, 1, &decoderTask) == pdPASS &&
-        xTaskCreate(feedTask, "artwork-feed", 16384, &downloadsEnabled,
+        xTaskCreate(feedTask, "artwork-feed", 16384, &options,
                     1, nullptr) == pdPASS) {
         return true;
     }

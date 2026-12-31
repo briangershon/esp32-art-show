@@ -1,7 +1,9 @@
 #include <ArduinoJson.h>
 #include <M5Unified.h>
+#include <Preferences.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <esp_sleep.h>
 
 #include "artwork_feed.h"
 #include "control_page.h"
@@ -21,6 +23,7 @@ constexpr int footerHeight = 10; // Eight-pixel font with one pixel of padding a
 constexpr int textInset = 4;
 constexpr unsigned long powerPollInterval = 500;
 constexpr unsigned long batteryRefreshInterval = 5000;
+constexpr unsigned long batterySleepInterval = 10 * 60 * 1000UL;
 constexpr unsigned long wifiRetryInterval = 30000;
 constexpr unsigned long slideInterval = 60000;
 constexpr unsigned long footerDuration = 4000;
@@ -29,10 +32,12 @@ constexpr unsigned long touchDebounceInterval = 60;
 constexpr unsigned long artworkLoadingInterval = 20000;
 WebServer server(80);
 M5Canvas animationFrame(&M5.Display);
+Preferences slideshowPreferences;
 IPAddress lanAddress;
 String batteryLabel;
 unsigned long lastPowerPoll = 0;
 unsigned long lastBatteryRead = 0;
+unsigned long batteryStartedAt = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long wifiConnectedAt = 0;
 unsigned long lastSlide = 0;
@@ -42,6 +47,7 @@ unsigned long lastFrameElapsed = 0;
 unsigned long touchStartedAt = 0;
 uint8_t normalBrightness = 0;
 bool batteryMode = false;
+bool ignoreWakeTouch = false;
 bool touchActive = false;
 bool touchHandled = false;
 bool clockStarted = false;
@@ -52,6 +58,9 @@ Artwork slideshow[artworkCount]{};
 ArtworkFrame currentFrame{};
 ArtworkFrame prefetchedFrame{};
 int currentSlide = -1;
+int displayedArtworkId = 0;
+int savedArtworkId = 0;
+bool preferencesReady = false;
 bool decodePending = false;
 bool advancePending = false;
 size_t readyCount = 0;
@@ -99,7 +108,7 @@ String readBatteryLabel() {
     return String(int(level)) + '%';
 }
 
-void refreshPowerStatus() {
+bool refreshPowerStatus() {
     const unsigned long now = millis();
     lastPowerPoll = now;
 
@@ -108,7 +117,7 @@ void refreshPowerStatus() {
     uint8_t status;
     if (M5.Power.getType() != m5::Power_Class::pmic_axp2101 ||
         !M5.Power.Axp2101.readPmuStatus1(&status)) {
-        return;
+        return false;
     }
 
     const bool batteryPresent = (status & batteryPresentMask) != 0;
@@ -116,6 +125,9 @@ void refreshPowerStatus() {
     const bool modeChanged = onBattery != batteryMode;
     if (modeChanged) {
         batteryMode = onBattery;
+        if (batteryMode) {
+            batteryStartedAt = now;
+        }
         M5.Display.setBrightness(batteryMode ? normalBrightness / 2 : normalBrightness);
         frameDirty = true;
     }
@@ -123,7 +135,7 @@ void refreshPowerStatus() {
     String label;
     if (batteryMode) {
         if (!modeChanged && now - lastBatteryRead < batteryRefreshInterval) {
-            return;
+            return true;
         }
         lastBatteryRead = now;
         label = readBatteryLabel();
@@ -134,6 +146,18 @@ void refreshPowerStatus() {
     if (label != batteryLabel) {
         batteryLabel = label;
         refreshFooter();
+    }
+    return true;
+}
+
+void saveDisplayedArtwork() {
+    if (!preferencesReady || displayedArtworkId == 0 || displayedArtworkId == savedArtworkId) {
+        return;
+    }
+    if (slideshowPreferences.putInt("artwork-id", displayedArtworkId)) {
+        savedArtworkId = displayedArtworkId;
+    } else {
+        Serial.printf("Could not save artwork %d for resume\n", displayedArtworkId);
     }
 }
 
@@ -227,6 +251,10 @@ void updateArtworkFrame() {
         animationFrame.pushSprite(0, 0);
     }
 
+    if (artwork.id != displayedArtworkId) {
+        displayedArtworkId = artwork.id;
+        saveDisplayedArtwork();
+    }
     lastFrameAt = now;
     lastFrameElapsed = elapsed;
     footerDrawn = showFooter;
@@ -265,6 +293,13 @@ void drawArtworkStatus() {
 }
 
 int nextReadySlide() {
+    if (currentSlide < 0 && savedArtworkId > 0) {
+        for (size_t index = 0; index < artworkCount; ++index) {
+            if (slideshow[index].jpeg && slideshow[index].id == savedArtworkId) {
+                return static_cast<int>(index);
+            }
+        }
+    }
     for (size_t step = 1; step <= artworkCount; ++step) {
         const size_t index = (currentSlide + static_cast<int>(step)) % artworkCount;
         if (static_cast<int>(index) != currentSlide && slideshow[index].jpeg) {
@@ -361,6 +396,14 @@ bool screenIsTouched() {
 void updateTouch() {
     const bool pressed = screenIsTouched();
     const unsigned long now = millis();
+    if (ignoreWakeTouch) {
+        if (pressed) {
+            touchStartedAt = now;
+        } else if (now - touchStartedAt >= touchDebounceInterval) {
+            ignoreWakeTouch = false;
+        }
+        return;
+    }
     if (pressed && !touchActive) {
         touchStartedAt = now;
         touchHandled = false;
@@ -451,6 +494,14 @@ void updatePhoneControls() {
 void setup() {
     M5.begin(M5.config());
     Serial.begin(115200);
+    const auto wakeCause = esp_sleep_get_wakeup_cause();
+    ignoreWakeTouch = wakeCause == ESP_SLEEP_WAKEUP_EXT0 || wakeCause == ESP_SLEEP_WAKEUP_EXT1;
+    preferencesReady = slideshowPreferences.begin("slideshow");
+    if (preferencesReady) {
+        savedArtworkId = slideshowPreferences.getInt("artwork-id", 0);
+    } else {
+        Serial.println("Could not open slideshow preferences");
+    }
     normalBrightness = M5.Display.getBrightness();
     M5.Display.setRotation(0); // Native 320 x 240 landscape orientation.
     M5.Display.setSwapBytes(false);
@@ -464,14 +515,22 @@ void setup() {
     refreshPowerStatus();
     M5.Speaker.setVolume(48);
     M5.Speaker.tone(1000, 120);
-    feedStarted = startArtworkFeed(wifiSsid[0] != '\0');
+    feedStarted = startArtworkFeed(wifiSsid[0] != '\0', savedArtworkId);
     startPhoneControls();
+    touchStartedAt = millis();
 }
 
 void loop() {
     M5.update();
     if (millis() - lastPowerPoll >= powerPollInterval) {
-        refreshPowerStatus();
+        if (refreshPowerStatus() && batteryMode &&
+            lastPowerPoll - batteryStartedAt >= batterySleepInterval && !screenIsTouched()) {
+            saveDisplayedArtwork();
+            Serial.println("Entering battery deep sleep");
+            M5.Power.deepSleep(M5.Power.sleep_no_timer, true);
+            // If sleep entry fails, redraw and let the next power poll retry.
+            frameDirty = true;
+        }
     }
     updateTouch();
     updatePhoneControls();
