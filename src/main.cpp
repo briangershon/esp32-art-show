@@ -1,8 +1,9 @@
+#include <ArduinoJson.h>
 #include <M5Unified.h>
 #include <WebServer.h>
 #include <WiFi.h>
-#include <cmath>
 
+#include "artwork_feed.h"
 #include "control_page.h"
 
 #if __has_include("wifi_config.local.h")
@@ -13,89 +14,191 @@ constexpr char wifiPassword[] = "";
 #endif
 
 namespace {
-constexpr size_t maxGreetingLength = 24;
+constexpr int titleLineHeight = 18;
+constexpr int artistLineHeight = 10;
+constexpr int headerHeight = titleLineHeight + artistLineHeight;
 constexpr int footerHeight = 10; // Eight-pixel font with one pixel of padding above and below.
-constexpr int degreesPerTouch = 10;
-constexpr int fullTurn = 360;
+constexpr int textInset = 4;
+constexpr unsigned long batteryRefreshInterval = 5000;
 constexpr unsigned long wifiRetryInterval = 30000;
+constexpr unsigned long slideInterval = 60000;
+constexpr unsigned long artworkLoadingInterval = 20000;
 WebServer server(80);
-M5Canvas textSprite;
-M5Canvas frame(&M5.Display);
-String greeting = "Hello, world!";
 IPAddress lanAddress;
+String batteryLabel;
+unsigned long lastBatteryRead = 0;
 unsigned long lastWifiAttempt = 0;
-int angle = 0;
+unsigned long wifiConnectedAt = 0;
+unsigned long lastSlide = 0;
 bool touchActive = false;
-bool canRotate = false;
+bool clockStarted = false;
+bool feedStarted = false;
+Artwork slideshow[artworkCount]{};
+int currentSlide = -1;
+size_t readyCount = 0;
+const char* displayedStatus = nullptr;
 
-int greetingAreaHeight() {
-    return M5.Display.height() - footerHeight;
+int artworkAreaHeight() {
+    return M5.Display.height() - headerHeight - footerHeight;
 }
 
-void setGreetingStyle(lgfx::LGFXBase& target) {
-    target.setTextColor(TFT_WHITE);
-    target.setTextSize(3);
-    target.setTextDatum(textdatum_t::middle_center);
-}
-
-bool createGreetingSprites() {
-    // The default font is fixed-width. Allocate once for the longest greeting.
-    setGreetingStyle(M5.Display);
-    const int width = M5.Display.textWidth("W") * maxGreetingLength + 2;
-    const int height = M5.Display.fontHeight() + 2;
-    textSprite.setColorDepth(8);
-    if (!textSprite.createSprite(width, height)) {
-        return false;
+String networkLabel() {
+    if (!wifiSsid[0]) {
+        return "Wi-Fi not configured";
     }
-    setGreetingStyle(textSprite);
-
-    frame.setColorDepth(8);
-    const int frameSize = greetingAreaHeight();
-    if (!frame.createSprite(frameSize, frameSize)) {
-        textSprite.deleteSprite();
-        return false;
-    }
-    return true;
+    return lanAddress == IPAddress() ? String("Connecting to Wi-Fi") : lanAddress.toString();
 }
 
-void drawGreeting() {
-    if (!canRotate) {
-        M5.Display.fillRect(0, 0, M5.Display.width(), greetingAreaHeight(), TFT_BLACK);
-        setGreetingStyle(M5.Display);
-        if (M5.Display.textWidth(greeting.c_str()) > M5.Display.width()) {
-            M5.Display.setTextSize(2);
-        }
-        M5.Display.drawString(greeting.c_str(), M5.Display.width() / 2,
-                              greetingAreaHeight() / 2);
-        return;
-    }
-
-    const int textWidth = textSprite.textWidth(greeting.c_str());
-    const float diagonal = std::hypot(float(textWidth), float(textSprite.height()));
-    const float zoom = fminf(1.0f, (frame.width() - 4) / diagonal);
-
-    textSprite.fillScreen(TFT_BLACK);
-    textSprite.drawString(greeting.c_str(), textSprite.width() / 2, textSprite.height() / 2);
-    frame.fillScreen(TFT_BLACK);
-    textSprite.pushRotateZoom(&frame, frame.width() / 2, frame.height() / 2,
-                              angle, zoom, zoom);
-    frame.pushSprite((M5.Display.width() - frame.width()) / 2, 0);
-}
-
-void drawFooter(const String& text) {
+void drawFooter() {
     auto& display = M5.Display;
-    const int top = greetingAreaHeight();
+    const int top = display.height() - footerHeight;
     display.fillRect(0, top, display.width(), footerHeight, TFT_NAVY);
     display.setTextColor(TFT_WHITE);
     display.setFont(&fonts::Font0);
     display.setTextSize(1);
-    display.setTextDatum(textdatum_t::middle_center);
-    display.drawString(text, display.width() / 2, top + footerHeight / 2);
+    const int centerY = top + footerHeight / 2;
+    display.setTextDatum(textdatum_t::middle_left);
+    display.drawString(networkLabel(), textInset, centerY);
+    display.setTextDatum(textdatum_t::middle_right);
+    display.drawString(batteryLabel, display.width() - textInset, centerY);
 }
 
-void rotateGreeting() {
-    angle = (angle + degreesPerTouch) % fullTurn;
-    drawGreeting();
+String readBatteryLabel() {
+    using m5::battery_presence_t;
+    const auto presence = M5.Power.getBatteryPresence();
+    if (presence == battery_presence_t::absent) {
+        return "No battery";
+    }
+    if (presence != battery_presence_t::present || M5.Power.getType() != m5::Power_Class::pmic_axp2101) {
+        return "Battery --";
+    }
+
+    // A checked gauge read preserves a genuine 0% when an I2C failure would also return zero.
+    constexpr uint8_t batteryLevelRegister = 0xA4;
+    uint8_t level;
+    if (!M5.Power.Axp2101.readRegister(batteryLevelRegister, &level, 1) || level > 100) {
+        return "Battery --";
+    }
+    return String(int(level)) + '%';
+}
+
+void refreshBattery() {
+    lastBatteryRead = millis();
+    const String label = readBatteryLabel();
+    if (label != batteryLabel) {
+        batteryLabel = label;
+        drawFooter();
+    }
+}
+
+const char* displayTitle(const Artwork& artwork) {
+    switch (artwork.id) {
+        case 24645: return "The Great Wave";
+        case 27992: return "A Sunday on La Grande Jatte";
+        default: return artwork.title;
+    }
+}
+
+void drawHeaderLine(String text, int centerY) {
+    auto& display = M5.Display;
+    const int availableWidth = display.width() - 2 * textInset;
+    if (display.textWidth(text) > availableWidth) {
+        const int truncatedWidth = availableWidth - display.textWidth("...");
+        while (text.length() && display.textWidth(text) > truncatedWidth) {
+            // Remove one UTF-8 code point at a time.
+            size_t end = text.length() - 1;
+            while (end > 0 && (static_cast<uint8_t>(text[end]) & 0xc0) == 0x80) {
+                --end;
+            }
+            text.remove(end);
+        }
+        text += "...";
+    }
+    display.drawString(text, display.width() / 2, centerY);
+}
+
+void drawArtworkHeader(const Artwork& artwork) {
+    auto& display = M5.Display;
+    display.fillRect(0, 0, display.width(), headerHeight, TFT_BLACK);
+    display.setTextSize(1);
+    display.setTextDatum(textdatum_t::middle_center);
+
+    display.setTextColor(TFT_WHITE);
+    display.setFont(&fonts::Font2);
+    drawHeaderLine(displayTitle(artwork), titleLineHeight / 2);
+
+    display.setTextColor(TFT_LIGHTGREY);
+    display.setFont(&fonts::Font0);
+    drawHeaderLine(artwork.artist, titleLineHeight + artistLineHeight / 2);
+}
+
+const char* artworkStatus() {
+    if (currentSlide >= 0) {
+        return "";
+    }
+    if (!wifiSsid[0]) {
+        return "Set up Wi-Fi to load artwork";
+    }
+    if (lanAddress == IPAddress()) {
+        return "Waiting for Wi-Fi";
+    }
+    if (feedStarted && millis() - wifiConnectedAt < artworkLoadingInterval) {
+        return "Loading artwork";
+    }
+    return "Artwork unavailable";
+}
+
+void drawArtworkStatus() {
+    const char* status = artworkStatus();
+    if (displayedStatus && strcmp(displayedStatus, status) == 0) {
+        return;
+    }
+    displayedStatus = status;
+    auto& display = M5.Display;
+    display.fillRect(0, headerHeight, display.width(), artworkAreaHeight(), TFT_BLACK);
+    display.setTextColor(TFT_WHITE);
+    display.setFont(&fonts::Font0);
+    display.setTextSize(1);
+    display.setTextDatum(textdatum_t::middle_center);
+    display.drawString(status, display.width() / 2, headerHeight + artworkAreaHeight() / 2);
+}
+
+void advanceArtwork() {
+    if (!readyCount || (currentSlide >= 0 && readyCount == 1)) {
+        return;
+    }
+
+    size_t next = (currentSlide + 1) % artworkCount;
+    while (!slideshow[next].pixels) {
+        next = (next + 1) % artworkCount;
+    }
+
+    currentSlide = next;
+    lastSlide = millis();
+    const auto& artwork = slideshow[currentSlide];
+    auto& display = M5.Display;
+    display.startWrite();
+    drawArtworkHeader(artwork);
+    display.fillRect(0, headerHeight, display.width(), artworkAreaHeight(), TFT_BLACK);
+    display.pushImage((display.width() - artwork.width) / 2,
+                      headerHeight + (artworkAreaHeight() - artwork.height) / 2,
+                      artwork.width, artwork.height, artwork.pixels);
+    display.endWrite();
+}
+
+void updateSlideshow() {
+    Artwork artwork;
+    while (receiveArtwork(artwork)) {
+        slideshow[artwork.index] = artwork;
+        ++readyCount;
+    }
+    if (currentSlide < 0 && readyCount) {
+        advanceArtwork();
+    } else if (currentSlide < 0) {
+        drawArtworkStatus();
+    } else if (readyCount > 1 && millis() - lastSlide >= slideInterval) {
+        advanceArtwork();
+    }
 }
 
 bool screenIsTouched() {
@@ -108,55 +211,23 @@ bool screenIsTouched() {
     return false;
 }
 
-bool isValidGreeting(const String& value) {
-    if (value.isEmpty() || value.length() > maxGreetingLength) {
-        return false;
-    }
-    for (size_t index = 0; index < value.length(); ++index) {
-        if (value[index] < ' ' || value[index] > '~') {
-            return false;
-        }
-    }
-    return true;
-}
-
 void sendState() {
-    String body = "{\"greeting\":\"";
-    for (size_t index = 0; index < greeting.length(); ++index) {
-        const char character = greeting[index];
-        if (character == '"' || character == '\\') {
-            body += '\\';
-        }
-        body += character;
+    JsonDocument state;
+    state["status"] = artworkStatus();
+    state["canAdvance"] = readyCount > 1;
+    if (currentSlide < 0) {
+        state["artwork"] = nullptr;
+    } else {
+        const auto& current = slideshow[currentSlide];
+        auto artwork = state["artwork"].to<JsonObject>();
+        artwork["title"] = current.title;
+        artwork["artist"] = current.artist;
+        artwork["url"] = String("https://www.artic.edu/artworks/") + current.id;
     }
-    body += "\",\"angle\":";
-    body += angle;
-    body += '}';
+    String body;
+    serializeJson(state, body);
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json", body);
-}
-
-void handleAction() {
-    const String action = server.arg("action");
-    if (action == "greeting") {
-        String value = server.arg("greeting");
-        value.trim();
-        if (!isValidGreeting(value)) {
-            server.send(400, "text/plain", "Enter 1 to 24 printable ASCII characters.");
-            return;
-        }
-        greeting = value;
-        drawGreeting();
-    } else if (action == "rotate") {
-        rotateGreeting();
-    } else if (action == "reset") {
-        angle = 0;
-        drawGreeting();
-    } else {
-        server.send(400, "text/plain", "Unknown action.");
-        return;
-    }
-    sendState();
 }
 
 void connectToWifi() {
@@ -166,20 +237,23 @@ void connectToWifi() {
 
 void startPhoneControls() {
     if (!wifiSsid[0]) {
-        drawFooter("Wi-Fi not configured");
         return;
     }
+
     server.on("/", HTTP_GET, [] {
         server.send_P(200, "text/html; charset=utf-8", controlPage);
     });
     server.on("/api/state", HTTP_GET, sendState);
-    server.on("/api/action", HTTP_POST, handleAction);
+    server.on("/api/next", HTTP_POST, [] {
+        advanceArtwork();
+        sendState();
+    });
 
-    drawFooter("Connecting to Wi-Fi");
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     connectToWifi();
+    feedStarted = startArtworkFeed(M5.Display.width(), artworkAreaHeight());
 }
 
 void updatePhoneControls() {
@@ -193,12 +267,16 @@ void updatePhoneControls() {
         lanAddress = address;
         if (lanAddress == noAddress) {
             server.stop();
-            drawFooter("Connecting to Wi-Fi");
             lastWifiAttempt = millis();
         } else {
             server.begin();
-            drawFooter(lanAddress.toString());
+            wifiConnectedAt = millis();
+            if (!clockStarted) {
+                configTime(0, 0, "pool.ntp.org");
+                clockStarted = true;
+            }
         }
+        drawFooter();
     }
 
     if (lanAddress != noAddress) {
@@ -211,12 +289,13 @@ void updatePhoneControls() {
 
 void setup() {
     M5.begin(M5.config());
-
     M5.Display.setRotation(1);
+    M5.Display.setSwapBytes(false);
     M5.Display.fillScreen(TFT_BLACK);
-    canRotate = createGreetingSprites();
-    drawGreeting();
-
+    drawArtworkStatus();
+    refreshBattery();
+    M5.Speaker.setVolume(48);
+    M5.Speaker.tone(1000, 120);
     startPhoneControls();
 }
 
@@ -224,9 +303,13 @@ void loop() {
     M5.update();
     const bool pressed = screenIsTouched();
     if (pressed && !touchActive) {
-        rotateGreeting();
+        advanceArtwork();
     }
     touchActive = pressed;
     updatePhoneControls();
+    updateSlideshow();
+    if (millis() - lastBatteryRead >= batteryRefreshInterval) {
+        refreshBattery();
+    }
     delay(5);
 }

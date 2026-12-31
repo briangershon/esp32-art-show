@@ -1,14 +1,18 @@
-# M5Stack CoreS3 Hello World
+# M5Stack CoreS3 Art Slideshow
 
-The app shows **Hello, world!** on the built-in display. Touch anywhere on the screen to rotate the greeting 10° clockwise. Lift your finger before touching again.
+The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display to advance sooner.
+
+The device beeps once at startup. Above each image, the display shows the title on the first line and the artist on the second. The footer shows the IP address and battery charge. A CoreS3 SE without a battery shows **No battery**.
+
+The device needs internet access for the initial downloads. It can continue cycling through the artwork it has downloaded until it reboots.
 
 ## Phone controls
 
 1. Add your home Wi-Fi credentials as described below, then build and upload the firmware.
 2. On a phone or computer connected to the same home network, enter `http://` followed by the IP address in the CoreS3 display footer.
-3. Update the greeting, rotate it 10° clockwise, or reset the angle. The page also shows angle changes made by tapping the device.
+3. Use **Next artwork** to advance. The page shows the current work's title, artist, and museum link.
 
-Anyone who can reach the page on your home network can use its controls. The greeting accepts 1–24 printable ASCII characters after trimming. Restarting the device restores **Hello, world!** at 0°.
+Anyone who can reach the page on your home network can advance the slideshow.
 
 ## Home Wi-Fi configuration
 
@@ -21,7 +25,7 @@ constexpr char wifiSsid[] = "Your Wi-Fi name";
 constexpr char wifiPassword[] = "Your Wi-Fi password";
 ```
 
-Git ignores this file. Keep the configured firmware image private because it contains the credentials. A build without the file still runs the touchscreen demo and displays **Wi-Fi not configured**.
+Git ignores this file. Keep the configured firmware image private because it contains the credentials. A build without the file displays **Wi-Fi not configured**.
 
 ## Build
 
