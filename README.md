@@ -6,7 +6,7 @@ The device beeps once at startup. Each artwork fills the display, with the title
 
 On battery power, the display dims to half its normal brightness and shows still images. The footer shows the battery percentage and checks it every five seconds. When USB power returns, the percentage disappears and the normal brightness and pan-and-zoom animation resume. Touch and phone controls work in both modes.
 
-After 10 continuous minutes on battery, the CoreS3 SE enters deep sleep. Tap the screen or press Reset to wake it and restart the countdown if it is still on battery.
+After 10 continuous minutes on battery, the CoreS3 SE plays a short descending chime and enters deep sleep. Tap the screen or press Reset to wake it and restart the countdown if it is still on battery.
 
 The slideshow saves its position on both USB and battery power. After a manual power-off, reset, or wake from deep sleep, it starts a fresh one-minute interval on the last displayed artwork if that artwork is still cached.
 

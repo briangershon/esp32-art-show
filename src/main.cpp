@@ -161,6 +161,23 @@ void saveDisplayedArtwork() {
     }
 }
 
+void playPowerDownSound() {
+    constexpr int channel = 0;
+    constexpr unsigned long playbackTimeout = 500;
+    constexpr unsigned long audioDrainTime = 100;
+    if (!M5.Speaker.tone(850, 90, channel)) {
+        return;
+    }
+    M5.Speaker.tone(425, 140, channel, false);
+
+    const unsigned long startedAt = millis();
+    while (M5.Speaker.isPlaying(channel) && millis() - startedAt < playbackTimeout) {
+        delay(5);
+    }
+    // The final samples can still be in the I2S buffers after the channel clears.
+    delay(audioDrainTime);
+}
+
 const char* displayTitle(const Artwork& artwork) {
     switch (artwork.id) {
         case 24645: return "The Great Wave";
@@ -526,10 +543,14 @@ void loop() {
         if (refreshPowerStatus() && batteryMode &&
             lastPowerPoll - batteryStartedAt >= batterySleepInterval && !screenIsTouched()) {
             saveDisplayedArtwork();
-            Serial.println("Entering battery deep sleep");
-            M5.Power.deepSleep(M5.Power.sleep_no_timer, true);
-            // If sleep entry fails, redraw and let the next power poll retry.
-            frameDirty = true;
+            playPowerDownSound();
+            M5.update();
+            if (refreshPowerStatus() && batteryMode && !screenIsTouched()) {
+                Serial.println("Entering battery deep sleep");
+                M5.Power.deepSleep(M5.Power.sleep_no_timer, true);
+                // If sleep entry fails, redraw and let the next power poll retry.
+                frameDirty = true;
+            }
         }
     }
     updateTouch();
