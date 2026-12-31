@@ -1,6 +1,6 @@
 # M5Stack CoreS3 Hello World
 
-The app shows **Hello, world!** on the built-in display and prints the same greeting once per second over USB serial.
+The app shows **Hello, world!** on the built-in display. Touch anywhere on the screen to rotate the greeting 10° clockwise. Lift your finger before touching again.
 
 ## Build
 
@@ -31,10 +31,4 @@ ls /dev/cu.usbmodem*
 make upload PORT=/dev/cu.usbmodem1234
 ```
 
-If the board stays in download mode, briefly press Reset after the upload completes. The USB serial port can change after reboot. To see the greeting, list the ports again and open the current device at 115200 baud:
-
-```sh
-screen /dev/cu.usbmodem1234 115200
-```
-
-Use Ctrl-A followed by K to close the serial session before uploading again.
+If the board stays in download mode, briefly press Reset after the upload completes.
