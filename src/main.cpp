@@ -49,7 +49,11 @@ bool feedStarted = false;
 bool frameDirty = false;
 bool overlayDrawn = false;
 Artwork slideshow[artworkCount]{};
+ArtworkFrame currentFrame{};
+ArtworkFrame prefetchedFrame{};
 int currentSlide = -1;
+bool decodePending = false;
+bool advancePending = false;
 size_t readyCount = 0;
 const char* displayedStatus = nullptr;
 
@@ -137,7 +141,7 @@ const char* displayTitle(const Artwork& artwork) {
     switch (artwork.id) {
         case 24645: return "The Great Wave";
         case 27992: return "A Sunday on La Grande Jatte";
-        default: return artwork.title;
+        default: return artwork.info.title;
     }
 }
 
@@ -169,7 +173,7 @@ void drawArtworkHeader(lgfx::LGFXBase& display, const Artwork& artwork) {
 
     display.setTextColor(TFT_LIGHTGREY);
     display.setFont(&fonts::Font0);
-    drawHeaderLine(display, artwork.artist, titleLineHeight + artistLineHeight / 2);
+    drawHeaderLine(display, artwork.info.artist, titleLineHeight + artistLineHeight / 2);
 }
 
 struct ArtworkView {
@@ -183,16 +187,16 @@ float easeBetween(float progress, float start, float end) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-ArtworkView artworkView(const Artwork& artwork, int width, int height, float progress) {
+ArtworkView artworkView(const ArtworkFrame& frame, int width, int height, float progress) {
     const float zoomIn = easeBetween(progress, 0.0f, 0.30f);
     const float sweep = easeBetween(progress, 0.30f, 0.70f);
     const float zoomOut = easeBetween(progress, 0.70f, 1.0f);
     // A small margin keeps the screen edges covered after the affine renderer rounds pixels.
-    const float cover = max(float(width + 2) / artwork.width, float(height + 2) / artwork.height);
+    const float cover = max(float(width + 2) / frame.width, float(height + 2) / frame.height);
     const float scale = cover * (1.0f + 0.42f * zoomIn - 0.32f * zoomOut);
-    const float pan = 0.20f + 0.60f * ((artwork.index % 2) ? 1.0f - sweep : sweep);
-    return {scale, -(artwork.width * scale - width) * pan,
-                   -(artwork.height * scale - height) * (1.0f - pan)};
+    const float pan = 0.20f + 0.60f * ((frame.index % 2) ? 1.0f - sweep : sweep);
+    return {scale, -(frame.width * scale - width) * pan,
+                   -(frame.height * scale - height) * (1.0f - pan)};
 }
 
 void updateArtworkFrame() {
@@ -209,11 +213,11 @@ void updateArtworkFrame() {
     const auto& artwork = slideshow[currentSlide];
     lgfx::LGFXBase& target = buffered ? static_cast<lgfx::LGFXBase&>(animationFrame) : M5.Display;
     const float progress = animate ? float(elapsed) / slideInterval : 0.0f;
-    const auto view = artworkView(artwork, target.width(), target.height(), progress);
+    const auto view = artworkView(currentFrame, target.width(), target.height(), progress);
     const float matrix[6] = {view.scale, 0, view.x, 0, view.scale, view.y};
 
     target.startWrite();
-    target.pushImageAffine(matrix, artwork.width, artwork.height, artwork.pixels);
+    target.pushImageAffine(matrix, currentFrame.width, currentFrame.height, currentFrame.pixels);
     if (showOverlay) {
         drawArtworkHeader(target, artwork);
         drawFooter(target);
@@ -260,24 +264,46 @@ void drawArtworkStatus() {
     display.drawString(status, display.width() / 2, headerHeight + artworkAreaHeight() / 2);
 }
 
-void advanceArtwork() {
-    if (!readyCount) {
-        return;
+int nextReadySlide() {
+    for (size_t step = 1; step <= artworkCount; ++step) {
+        const size_t index = (currentSlide + static_cast<int>(step)) % artworkCount;
+        if (static_cast<int>(index) != currentSlide && slideshow[index].jpeg) {
+            return static_cast<int>(index);
+        }
     }
+    return -1;
+}
 
+void discardFrame(ArtworkFrame& frame) {
+    free(frame.pixels);
+    frame = {};
+}
+
+void selectPrefetchedArtwork() {
+    discardFrame(currentFrame);
+    currentFrame = prefetchedFrame;
+    prefetchedFrame = {};
+    currentSlide = currentFrame.index;
     overlayStartedAt = millis();
+    lastSlide = overlayStartedAt;
     frameDirty = true;
-    if (currentSlide >= 0 && readyCount == 1) {
+    advancePending = false;
+}
+
+void advanceArtwork() {
+    const int next = nextReadySlide();
+    if (next < 0) {
+        if (currentSlide >= 0) {
+            overlayStartedAt = millis();
+            frameDirty = true;
+        }
         return;
     }
-
-    size_t next = (currentSlide + 1) % artworkCount;
-    while (!slideshow[next].pixels) {
-        next = (next + 1) % artworkCount;
+    if (prefetchedFrame.pixels && prefetchedFrame.index == static_cast<size_t>(next)) {
+        selectPrefetchedArtwork();
+    } else {
+        advancePending = true;
     }
-
-    currentSlide = next;
-    lastSlide = overlayStartedAt;
 }
 
 void updateSlideshow() {
@@ -286,14 +312,40 @@ void updateSlideshow() {
         slideshow[artwork.index] = artwork;
         ++readyCount;
     }
-    if (!readyCount) {
+
+    ArtworkFrame frame;
+    if (receiveArtworkFrame(frame)) {
+        decodePending = false;
+        if (frame.pixels) {
+            prefetchedFrame = frame;
+        } else {
+            Serial.printf("Could not decode artwork %d\n", slideshow[frame.index].id);
+            free(slideshow[frame.index].jpeg);
+            slideshow[frame.index] = {};
+            --readyCount;
+        }
+    }
+
+    int next = nextReadySlide();
+    if (prefetchedFrame.pixels && static_cast<int>(prefetchedFrame.index) != next) {
+        discardFrame(prefetchedFrame);
+    }
+    if (next < 0) {
+        advancePending = false;
+    } else if (prefetchedFrame.pixels &&
+               (currentSlide < 0 || advancePending || millis() - lastSlide >= slideInterval)) {
+        selectPrefetchedArtwork();
+        next = nextReadySlide();
+    }
+    if (next >= 0 && !prefetchedFrame.pixels && !decodePending) {
+        decodePending = requestArtworkFrame(slideshow[next]);
+    }
+
+    if (currentSlide < 0) {
         drawArtworkStatus();
-        return;
+    } else {
+        updateArtworkFrame();
     }
-    if (currentSlide < 0 || (readyCount > 1 && millis() - lastSlide >= slideInterval)) {
-        advanceArtwork();
-    }
-    updateArtworkFrame();
 }
 
 bool screenIsTouched() {
@@ -323,14 +375,14 @@ void updateTouch() {
 void sendState() {
     JsonDocument state;
     state["status"] = artworkStatus();
-    state["canAdvance"] = readyCount > 1;
+    state["canAdvance"] = currentSlide >= 0 && readyCount > 1 && !advancePending;
     if (currentSlide < 0) {
         state["artwork"] = nullptr;
     } else {
         const auto& current = slideshow[currentSlide];
         auto artwork = state["artwork"].to<JsonObject>();
-        artwork["title"] = current.title;
-        artwork["artist"] = current.artist;
+        artwork["title"] = current.info.title;
+        artwork["artist"] = current.info.artist;
         artwork["url"] = String("https://www.artic.edu/artworks/") + current.id;
     }
     String body;
@@ -362,7 +414,6 @@ void startPhoneControls() {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     connectToWifi();
-    feedStarted = startArtworkFeed();
 }
 
 void updatePhoneControls() {
@@ -379,6 +430,7 @@ void updatePhoneControls() {
             lastWifiAttempt = millis();
         } else {
             server.begin();
+            Serial.printf("Artwork controls: %s\n", lanAddress.toString().c_str());
             wifiConnectedAt = millis();
             if (!clockStarted) {
                 configTime(0, 0, "pool.ntp.org");
@@ -398,6 +450,7 @@ void updatePhoneControls() {
 
 void setup() {
     M5.begin(M5.config());
+    Serial.begin(115200);
     normalBrightness = M5.Display.getBrightness();
     M5.Display.setRotation(0); // Native 320 x 240 landscape orientation.
     M5.Display.setSwapBytes(false);
@@ -411,6 +464,7 @@ void setup() {
     refreshPowerStatus();
     M5.Speaker.setVolume(48);
     M5.Speaker.tone(1000, 120);
+    feedStarted = startArtworkFeed(wifiSsid[0] != '\0');
     startPhoneControls();
 }
 

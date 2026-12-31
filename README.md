@@ -6,7 +6,7 @@ The device beeps once at startup. Each artwork fills the display. The title, art
 
 On battery power, the display dims to half its normal brightness and shows still images. The footer shows the battery percentage and checks it every five seconds. When USB power returns, the percentage disappears and the normal brightness and pan-and-zoom animation resume. Touch and phone controls work in both modes.
 
-The device needs internet access for the initial downloads. It can continue cycling through the artwork it has downloaded until it reboots.
+The slideshow includes 40 artworks. On the first run, the CoreS3 needs internet access to download the museum’s 400-pixel-wide JPEGs. Playback starts as soon as the first artwork is ready. The JPEGs total about 2.3 MiB and are saved to built-in flash. After a reboot, saved artwork plays without Wi-Fi. When the device reconnects, it can download missing or damaged entries.
 
 ## Phone controls
 
