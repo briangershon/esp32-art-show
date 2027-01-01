@@ -1,5 +1,7 @@
 # M5Stack CoreS3 Art Slideshow
 
+<img src="esp32-art-show.jpg" alt="CoreS3 SE displaying The Great Wave by Katsushika Hokusai, with the title and artist above the artwork" width="400">
+
 The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display or use **Next artwork** on your phone to advance sooner. After the last artwork, the slideshow loops back to the first.
 
 The device beeps once at startup. Each artwork fills the display, with the title and artist visible at the top throughout the slide. The footer shows the IP address for the first four seconds of each slide. A CoreS3 SE without a battery shows **No battery** in the footer.
