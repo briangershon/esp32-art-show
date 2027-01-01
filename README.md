@@ -65,3 +65,7 @@ make upload PORT=/dev/cu.usbmodem1234
 ```
 
 If the board stays in download mode, briefly press Reset after the upload completes.
+
+## License
+
+[MIT](LICENSE)
