@@ -1,12 +1,9 @@
-#include <ArduinoJson.h>
 #include <M5Unified.h>
 #include <Preferences.h>
-#include <WebServer.h>
 #include <WiFi.h>
 #include <esp_sleep.h>
 
 #include "artwork_feed.h"
-#include "control_page.h"
 
 #if __has_include("wifi_config.local.h")
 #include "wifi_config.local.h"
@@ -30,10 +27,8 @@ constexpr unsigned long footerDuration = 4000;
 constexpr unsigned long frameInterval = 84; // At most 12 frames per second.
 constexpr unsigned long touchDebounceInterval = 60;
 constexpr unsigned long artworkLoadingInterval = 20000;
-WebServer server(80);
 M5Canvas animationFrame(&M5.Display);
 Preferences slideshowPreferences;
-IPAddress lanAddress;
 String batteryLabel;
 unsigned long lastPowerPoll = 0;
 unsigned long lastBatteryRead = 0;
@@ -50,6 +45,7 @@ bool batteryMode = false;
 bool ignoreWakeTouch = false;
 bool touchActive = false;
 bool touchHandled = false;
+bool wifiConnected = false;
 bool clockStarted = false;
 bool feedStarted = false;
 bool frameDirty = false;
@@ -63,23 +59,26 @@ int savedArtworkId = 0;
 bool preferencesReady = false;
 bool decodePending = false;
 bool advancePending = false;
-size_t readyCount = 0;
 const char* displayedStatus = nullptr;
 
 int artworkAreaHeight() {
     return M5.Display.height() - headerHeight - footerHeight;
 }
 
-String networkLabel() {
+const char* networkLabel() {
     if (!wifiSsid[0]) {
         return "Wi-Fi not configured";
     }
-    return lanAddress == IPAddress() ? String("Connecting to Wi-Fi") : lanAddress.toString();
+    return wifiConnected ? "" : "Connecting to Wi-Fi";
+}
+
+bool footerHasText() {
+    return networkLabel()[0] || batteryLabel.length();
 }
 
 void drawFooter(lgfx::LGFXBase& display) {
     const int top = display.height() - footerHeight;
-    display.fillRect(0, top, display.width(), footerHeight, TFT_NAVY);
+    display.fillRect(0, top, display.width(), footerHeight, footerHasText() ? TFT_NAVY : TFT_BLACK);
     display.setTextColor(TFT_WHITE);
     display.setFont(&fonts::Font0);
     display.setTextSize(1);
@@ -243,7 +242,7 @@ ArtworkView artworkView(const ArtworkFrame& frame, int width, int height, float 
 void updateArtworkFrame() {
     const unsigned long now = millis();
     const unsigned long elapsed = min(now - lastSlide, slideInterval);
-    const bool showFooter = now - footerStartedAt < footerDuration;
+    const bool showFooter = footerHasText() && now - footerStartedAt < footerDuration;
     const bool buffered = animationFrame.getBuffer() != nullptr;
     const bool animate = buffered && !batteryMode;
     if (!frameDirty && showFooter == footerDrawn &&
@@ -285,7 +284,7 @@ const char* artworkStatus() {
     if (!wifiSsid[0]) {
         return "Set up Wi-Fi to load artwork";
     }
-    if (lanAddress == IPAddress()) {
+    if (!wifiConnected) {
         return "Waiting for Wi-Fi";
     }
     if (feedStarted && millis() - wifiConnectedAt < artworkLoadingInterval) {
@@ -362,7 +361,6 @@ void updateSlideshow() {
     Artwork artwork;
     while (receiveArtwork(artwork)) {
         slideshow[artwork.index] = artwork;
-        ++readyCount;
     }
 
     ArtworkFrame frame;
@@ -374,7 +372,6 @@ void updateSlideshow() {
             Serial.printf("Could not decode artwork %d\n", slideshow[frame.index].id);
             free(slideshow[frame.index].jpeg);
             slideshow[frame.index] = {};
-            --readyCount;
         }
     }
 
@@ -432,43 +429,15 @@ void updateTouch() {
     }
 }
 
-void sendState() {
-    JsonDocument state;
-    state["status"] = artworkStatus();
-    state["canAdvance"] = currentSlide >= 0 && readyCount > 1 && !advancePending;
-    if (currentSlide < 0) {
-        state["artwork"] = nullptr;
-    } else {
-        const auto& current = slideshow[currentSlide];
-        auto artwork = state["artwork"].to<JsonObject>();
-        artwork["title"] = current.info.title;
-        artwork["artist"] = current.info.artist;
-        artwork["url"] = String("https://www.artic.edu/artworks/") + current.id;
-    }
-    String body;
-    serializeJson(state, body);
-    server.sendHeader("Cache-Control", "no-store");
-    server.send(200, "application/json", body);
-}
-
 void connectToWifi() {
     lastWifiAttempt = millis();
     WiFi.begin(wifiSsid, wifiPassword);
 }
 
-void startPhoneControls() {
+void startWifi() {
     if (!wifiSsid[0]) {
         return;
     }
-
-    server.on("/", HTTP_GET, [] {
-        server.send_P(200, "text/html; charset=utf-8", controlPage);
-    });
-    server.on("/api/state", HTTP_GET, sendState);
-    server.on("/api/next", HTTP_POST, [] {
-        advanceArtwork();
-        sendState();
-    });
 
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
@@ -476,33 +445,27 @@ void startPhoneControls() {
     connectToWifi();
 }
 
-void updatePhoneControls() {
+void updateWifi() {
     if (!wifiSsid[0]) {
         return;
     }
 
-    const IPAddress noAddress;
-    const IPAddress address = WiFi.isConnected() ? WiFi.localIP() : noAddress;
-    if (address != lanAddress) {
-        lanAddress = address;
-        if (lanAddress == noAddress) {
-            server.stop();
-            lastWifiAttempt = millis();
-        } else {
-            server.begin();
-            Serial.printf("Artwork controls: %s\n", lanAddress.toString().c_str());
+    const bool connected = WiFi.isConnected();
+    if (connected != wifiConnected) {
+        wifiConnected = connected;
+        if (wifiConnected) {
             wifiConnectedAt = millis();
             if (!clockStarted) {
                 configTime(0, 0, "pool.ntp.org");
                 clockStarted = true;
             }
+        } else {
+            lastWifiAttempt = millis();
         }
         refreshFooter();
     }
 
-    if (lanAddress != noAddress) {
-        server.handleClient();
-    } else if (millis() - lastWifiAttempt >= wifiRetryInterval) {
+    if (!wifiConnected && millis() - lastWifiAttempt >= wifiRetryInterval) {
         connectToWifi();
     }
 }
@@ -533,7 +496,7 @@ void setup() {
     M5.Speaker.setVolume(48);
     M5.Speaker.tone(1000, 120);
     feedStarted = startArtworkFeed(wifiSsid[0] != '\0', savedArtworkId);
-    startPhoneControls();
+    startWifi();
     touchStartedAt = millis();
 }
 
@@ -554,7 +517,7 @@ void loop() {
         }
     }
     updateTouch();
-    updatePhoneControls();
+    updateWifi();
     updateSlideshow();
     delay(5);
 }

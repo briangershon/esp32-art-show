@@ -4,15 +4,15 @@
 export PORT
 
 build:
-	docker build --tag cores3-hello-world-build .
+	docker build --tag esp32-art-show-build .
 	docker run --rm \
 		--mount "type=bind,source=$(CURDIR),target=/workspace" \
-		--mount "type=volume,source=cores3-hello-world-platformio,target=/opt/platformio" \
-		cores3-hello-world-build
+		--mount "type=volume,source=esp32-art-show-platformio,target=/opt/platformio" \
+		esp32-art-show-build
 
 upload:
 	@set -eu; \
-	image=dist/cores3-hello-world.bin; \
+	image=dist/esp32-art-show.bin; \
 	if [ ! -s "$$image" ]; then \
 		printf '%s\n' 'Firmware image missing. Run make build first.' >&2; \
 		exit 1; \
