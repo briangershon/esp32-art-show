@@ -1,6 +1,6 @@
 # M5Stack CoreS3 Art Slideshow
 
-<img src="esp32-art-show.jpg" alt="CoreS3 SE displaying The Great Wave by Katsushika Hokusai, with the title and artist above the artwork" width="400">
+<img src="esp32-art-show.jpg" alt="CoreS3 SE displaying Water Lilies by Claude Monet, with the title and artist above the artwork" width="400">
 
 The CoreS3 SE downloads a curated selection of public-domain artwork from the Art Institute of Chicago. It changes artwork every minute. Tap the display or use **Next artwork** on your phone to advance sooner. After the last artwork, the slideshow loops back to the first.
 
